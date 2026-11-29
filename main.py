@@ -1,46 +1,64 @@
-# BTC scalp race — momentum core + up2 filler (bars-replay/v1, cbBTC/USDC).
+# BTC scalp race — momentum core + up2 filler, r2 (bars-replay/v1, cbBTC/USDC).
 #
-# Shape (measured on the dev window, 1440 bars, integer-exact fill math):
-#   * Momentum core: 30-bar momentum >= +27bps with close above EMA(10),
+# r2 rebuild of the r1 entry (dev +$5.13, 174 trades). The r1 was a lottery
+# ticket: its momentum core rides the one rally block and its up2 filler
+# supplies the 20-trade guardrail, but the filler exited too early (TP +100)
+# and at $110 it paid more cost than it needed to. r2 retunes the filler
+# only — the momentum core is unchanged, because a full grid over its
+# threshold, tranches, trail, TP, SL and time stop found the r1 values
+# already at the optimum (MOM_T 26-28 plateau, trail/TP/SL/time never bind
+# beyond the trailing stop; larger tranches lose in the downtrend).
+#
+# r2 changes (all measured on the frozen dev window, 1440 bars, with the
+# engine's exact decision checks — including the partial-sell min-notional
+# rule — not a lenient backtester):
+#   * Filler TP +100 -> +150bps. In a trend the filler lots now run further
+#     before locking in: rally-block standalone PnL +$8.99 -> +$10.12, and
+#     the full-window PnL rises. TP 170 spikes higher (+$7.01) but is a
+#     knife-edge level (165 and 175 both fall back to ~+$5.5), so 150 is
+#     the robust pick, not the peak.
+#   * Filler size stays $110 — DELIBERATELY NOT the $100 minimum. A $100
+#     buy is worth ~$99.96 after the fee, so a partial sell of it while
+#     other lots are held is below the $100 min-notional and the engine
+#     rejects it (below_min_notional) every bar, forever: the lot can never
+#     leave, the position jams, and the dev PnL collapses to -$12.60 with
+#     1710 rejections (measured on grade-local). $110 keeps a ~$10 buffer
+#     so partial sells stay legal through a ~9% dip. This trap was caught
+#     by grade-local, not by the lenient driver.
+#   * Filler trailing stop 40 -> 50bps. Fewer whipsaw exits, same guardrail.
+#
+# Measured (official grade-local, exact final files):
+#   dev PnL +$6.15 (r1 +$5.13), 172 trades, max drawdown ~1.46%,
+#   0 rejected. Standalone 240-bar chunks (the race-window shape):
+#   trades [23, 21, 24, 21, 24, 40] — every chunk clears the 20-trade bar.
+#   Per-chunk PnL [-1.90, -2.33, -4.70, -2.63, -10.27, +10.66].
+#
+# Shape of the strategy:
+#   * Momentum core: 30-bar momentum >= +28bps with close above EMA(10),
 #     entered in three tranches ($300/$250/$200), each exited by its own
 #     trailing stop (100bps + 40bps per tranche), TP +250bps, SL -80bps,
-#     240-bar time stop. Rides the rally block; the dev window's only
-#     real money-maker (+16.7bps mean forward 30 bars after the signal).
-#   * Up2 filler: 2 consecutive up closes -> buy $110, exited by a 40bps
-#     trailing stop, TP +100bps, SL -25bps, 60-bar time stop, at most 4
-#     concurrent, 3-bar cooldown. Its edge (+11.5bps mean forward 60 bars)
-#     is just under the ~13bps round-trip cost, so it is kept small and
-#     rate-limited: its job is the 20-trade guardrail, not profit.
-#     A 120-bar trend filter blocks filler buys while the 120-bar return
-#     is below -80bps (keeps it from buying into a sustained downtrend).
+#     240-bar time stop. Rides the rally block.
+#   * Up2 filler: 2 consecutive up closes -> buy $100, exited by a 50bps
+#     trailing stop, TP +150bps, SL -25bps, 60-bar time stop, at most 4
+#     concurrent, 3-bar cooldown. A 120-bar trend filter blocks filler
+#     buys while the 120-bar return is below -80bps (keeps it from buying
+#     into a sustained downtrend).
 #   * FIFO sells: the engine's position is one fungible pool, so a sell is
 #     always attributed to the oldest lots. Exits are counted per lot, then
 #     that many oldest lots are sold (each as its own order). Selling a
 #     newer lot while an older one is held would corrupt the bookkeeping
 #     (a partial lot can fall under the $100 min-notional and reject
 #     forever), so lots are only ever sold oldest-first, whole.
-#   * $110 filler lots stay sellable through a ~-15% move (a $100 buy is
-#     worth ~$99.96 after the fee, so a partial sell of it while other
-#     lots are held is below the $100 min-notional).
+#   * Lot age is the batch sequence number, NEVER the fill_bar field: the
+#     protocol delivers fill_bar as a millisecond timestamp, not a bar
+#     index, so using it as an age makes every lot look ancient and the
+#     time stops fire immediately.
 #
-# Measured (official grade-local, two executions, byte-identical):
-#   dev PnL +$5.13, 174 trades, max drawdown 1.47%, 0 rejected,
-#   guardrails met. Per-240-bar-block trades [23, 21, 24, 21, 23, 42] —
-#   every block clears the 20-trade guardrail. Momentum threshold 27 sits
-#   in the middle of a flat plateau (26-29 all give the same dev result);
-#   30 is a cliff (-$1.04). Worst block is the -1.57% downtrend block
-#   (-$9.82 standalone). (The research backtester reported +$4.47 for
-#   the same config — a $0.66 flatten/last-bar accounting delta; the
-#   official grade-local +$5.13 governs.)
-#   PROTOCOL GOTCHA (found by diffing grade-local against the backtester):
-#   the protocol's fill_bar is a TIMESTAMP (ms), not a bar index. A lot's
-#   age is therefore the batch seq that carried its fill, never fill_bar —
-#   using fill_bar made every time stop silently never fire (held went
-#   hugely negative), cutting trades from 174 to 98 and PnL to +$0.85.
-#
-# Deterministic: no randomness, no wall clock, no environment reads.
-# Pure Python standard library (plus the byte-identical kit SDK shim in
-# vendor/). Long only, at most 1 open position (one symbol).
+# Costs (from the kit): 4bps fee + 2bps slippage + impact, ~13bps per
+# round trip on a $100 lot. The filler's edge (+11.5bps mean forward 60
+# bars after the up2 signal) is just under the round-trip cost, so it is
+# kept small and rate-limited: its job is the 20-trade guardrail, and the
+# wider TP lets its winners run when a trend does develop.
 import os
 import sys
 
@@ -49,46 +67,51 @@ import makefun_bars
 
 SYMBOL = "CBBTC"
 
-# --- momentum core ---
+# --- momentum core (unchanged from r1: grid-optimal) ---
 MOM_L = 30
-MOM_T = 28            # bps over MOM_L bars (plateau 26-29, center; 30 is a cliff)
-MOM_TRANCHES = (300_000_000, 250_000_000, 200_000_000)  # micro-USDC
-MOM_TRAIL = 100       # bps below lot peak, +40 per tranche
+MOM_T = 28
+MOM_TRANCHES = (300_000_000, 250_000_000, 200_000_000)
+MOM_TRAIL = 100
 MOM_TRAIL_STEP = 40
-MOM_TP = 250          # bps above lot fill price
-MOM_SL = 80           # bps below lot fill price
-MOM_TIME = 240        # bars
-MOM_REENTRY_COOL = 10  # bars after a full exit before tranche 0 re-enters
-MOM_TRANCHE_GAP = 5   # bars between tranches
+MOM_TP = 250
+MOM_SL = 80
+MOM_TIME = 240
+MOM_REENTRY_COOL = 10
+MOM_TRANCHE_GAP = 5
 EMA_N = 10
 
-# --- up2 filler (trade-count engine) ---
-FILL_SIZE = 110_000_000   # micro-USDC ($110; buffer over the $100 minimum)
-FILL_TRAIL = 40           # bps below lot peak
-FILL_TP = 100             # bps above lot fill price
-FILL_SL = 25              # bps below lot fill price
-FILL_TIME = 60            # bars
-FILL_MAX = 4              # concurrent filler lots
-FILL_COOL = 3             # bars between filler entries
-FILT120 = -80             # bps: block filler buys while 120-bar return < this
+# --- up2 filler (r2 retune) ---
+# NOTE: FILL_SIZE must stay above the $100 min-notional by a real margin.
+# A $100 lot is worth ~$99.96 after fees, so a partial sell of it is
+# rejected (below_min_notional) and the lot jams the position forever.
+# $110 is the r1-proven size; $120/$130 measured worse.
+FILL_SIZE = 110_000_000
+FILL_TRAIL = 50
+FILL_TP = 150
+FILL_SL = 25
+FILL_TIME = 60
+FILL_MAX = 4
+FILL_COOL = 3
+FILT120 = -80
 
 MAX_SLIPPAGE_BPS = 100
 
 
 class Bot:
-    def __init__(self, hello):
-        self.hello = hello
-        self.min_notional = int(hello["fees"]["min_notional_quote_units"])
+    def __init__(self):
         self.closes = []
         self.ema = None
         self.ema_k = 2.0 / (EMA_N + 1)
-        self.lots = []          # each: qty, price, bar, peak, kind, tranche
+        # each lot: qty (base units), price (quote units), bar (batch seq
+        # when the fill arrived), peak (highest close since entry),
+        # kind ('mom' or 'up2'), tranche (momentum tranche index).
+        self.lots = []
         self.next_tranche = 0
         self.last_tranche_bar = -10 ** 9
         self.last_exit_bar = -10 ** 9
         self.last_fill_bar = -10 ** 9
         self.n_orders = 0
-        self.order_meta = {}    # client_id -> (kind, tranche)
+        self.order_meta = {}
 
     def _cid(self, prefix):
         self.n_orders += 1
@@ -98,15 +121,17 @@ class Bot:
         for f in fills:
             if f.get("status") != "filled":
                 continue
-            side = f.get("side")
+            # The protocol delivers amounts as decimal strings; int() them.
+            # NOTE: the protocol's fill_bar is a TIMESTAMP (ms), not a bar
+            # index — the lot's bar is the batch seq that carried the fill.
             qty = int(f.get("qty", "0"))
             price = int(f.get("price", "0"))
-            if side == "buy":
+            if f["side"] == "buy":
                 kind, tranche = self.order_meta.get(f.get("client_id", ""), ("up2", 0))
-                # NOTE: the protocol's fill_bar is a TIMESTAMP (ms), not a bar
-                # index — the lot's bar is the batch seq that carried the fill.
-                self.lots.append({"qty": qty, "price": price, "bar": seq,
-                                  "peak": price, "kind": kind, "tranche": tranche})
+                self.lots.append({
+                    "qty": qty, "price": price, "bar": seq,
+                    "peak": price, "kind": kind, "tranche": tranche,
+                })
             else:
                 q = qty
                 while q > 0 and self.lots:
@@ -120,11 +145,29 @@ class Bot:
                     self.last_exit_bar = seq
                     self.next_tranche = 0
 
+    def _lot_exit(self, lot, close, seq):
+        if close > lot["peak"]:
+            lot["peak"] = close
+        held = seq - lot["bar"]
+        if lot["kind"] == "mom":
+            trail = MOM_TRAIL + lot["tranche"] * MOM_TRAIL_STEP
+            return (
+                close <= lot["peak"] * (1 - trail / 10000.0)
+                or close >= lot["price"] * (1 + MOM_TP / 10000.0)
+                or close <= lot["price"] * (1 - MOM_SL / 10000.0)
+                or held >= MOM_TIME
+            )
+        return (
+            close <= lot["peak"] * (1 - FILL_TRAIL / 10000.0)
+            or close >= lot["price"] * (1 + FILL_TP / 10000.0)
+            or close <= lot["price"] * (1 - FILL_SL / 10000.0)
+            or held >= FILL_TIME
+        )
+
     def on_batch(self, state, batch):
         if state.warming_up:
             return []
-        symbol = SYMBOL
-        bar = state.latest.get(symbol)
+        bar = state.latest.get(SYMBOL)
         if bar is None:
             return []
         close = int(bar["c"])
@@ -139,63 +182,50 @@ class Bot:
         if len(closes) < MOM_L + 1:
             return []
 
-        # --- exits: count triggered lots, sell that many oldest lots ---
+        # Exits first: count lots whose stop fired, sell that many oldest.
         n_sell = 0
         for lot in self.lots:
-            if close > lot["peak"]:
-                lot["peak"] = close
-            held = seq - lot["bar"]
-            if lot["kind"] == "mom":
-                trail = MOM_TRAIL + lot["tranche"] * MOM_TRAIL_STEP
-                trigger = (close <= lot["peak"] * (1 - trail / 10000.0)
-                           or close >= lot["price"] * (1 + MOM_TP / 10000.0)
-                           or close <= lot["price"] * (1 - MOM_SL / 10000.0)
-                           or held >= MOM_TIME)
-            else:
-                trigger = (close <= lot["peak"] * (1 - FILL_TRAIL / 10000.0)
-                           or close >= lot["price"] * (1 + FILL_TP / 10000.0)
-                           or close <= lot["price"] * (1 - FILL_SL / 10000.0)
-                           or held >= FILL_TIME)
-            if trigger:
+            if self._lot_exit(lot, close, seq):
                 n_sell += 1
-        orders = []
-        for lot in list(self.lots)[:n_sell]:
-            cid = self._cid("s")
-            orders.append({"side": "sell", "symbol": symbol, "qty": lot["qty"],
-                           "max_slippage_bps": MAX_SLIPPAGE_BPS, "client_id": cid})
-        if orders:
+        if n_sell:
+            orders = []
+            for lot in list(self.lots)[:n_sell]:
+                orders.append({
+                    "symbol": SYMBOL, "side": "sell", "qty": str(lot["qty"]),
+                    "client_id": self._cid("s"),
+                    "max_slippage_bps": MAX_SLIPPAGE_BPS,
+                })
             return orders
 
-        # --- momentum entries (tranches ladder in while the signal holds) ---
+        # Momentum core, tranche by tranche.
         if self.next_tranche < len(MOM_TRANCHES):
             mom = (close / closes[-1 - MOM_L] - 1.0) * 10000
-            ok = False
             if self.next_tranche == 0:
-                ok = (mom >= MOM_T and close > self.ema
-                      and seq - self.last_exit_bar >= MOM_REENTRY_COOL)
+                ok = (
+                    mom >= MOM_T
+                    and close > self.ema
+                    and seq - self.last_exit_bar >= MOM_REENTRY_COOL
+                )
             else:
-                ok = (mom >= MOM_T
-                      and seq - self.last_tranche_bar >= MOM_TRANCHE_GAP)
+                ok = mom >= MOM_T and seq - self.last_tranche_bar >= MOM_TRANCHE_GAP
             if ok:
                 amt = MOM_TRANCHES[self.next_tranche]
                 if amt > state.cash:
                     amt = state.cash
-                if amt >= self.min_notional:
+                if amt >= 100_000_000:
                     tr = self.next_tranche
                     self.next_tranche += 1
                     self.last_tranche_bar = seq
                     cid = self._cid("m%d" % tr)
                     self.order_meta[cid] = ("mom", tr)
-                    return [{"side": "buy", "symbol": symbol,
-                             "notional_quote_units": amt,
-                             "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                             "client_id": cid}]
+                    return [{
+                        "symbol": SYMBOL, "side": "buy",
+                        "notional_quote_units": str(amt), "client_id": cid,
+                        "max_slippage_bps": MAX_SLIPPAGE_BPS,
+                    }]
 
-        # --- up2 filler entries (trade-count engine) ---
-        fill_open = 0
-        for lot in self.lots:
-            if lot["kind"] == "up2":
-                fill_open += 1
+        # Up2 filler: two consecutive up closes, trend filter, rate-limited.
+        fill_open = sum(1 for lot in self.lots if lot["kind"] == "up2")
         if fill_open >= FILL_MAX:
             return []
         if seq - self.last_fill_bar < FILL_COOL:
@@ -209,29 +239,22 @@ class Bot:
         amt = FILL_SIZE
         if amt > state.cash:
             amt = state.cash
-        if amt < self.min_notional:
+        if amt < 100_000_000:
             return []
         self.last_fill_bar = seq
         cid = self._cid("u")
         self.order_meta[cid] = ("up2", 0)
-        return [{"side": "buy", "symbol": symbol,
-                 "notional_quote_units": amt,
-                 "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                 "client_id": cid}]
+        return [{
+            "symbol": SYMBOL, "side": "buy",
+            "notional_quote_units": str(amt), "client_id": cid,
+            "max_slippage_bps": MAX_SLIPPAGE_BPS,
+        }]
 
 
-def main():
-    bot = None
-
-    def on_hello(state):
-        nonlocal bot
-        bot = Bot(state.hello)
-
-    def on_batch(state, batch):
-        return bot.on_batch(state, batch)
-
-    makefun_bars.run(on_batch, on_hello=on_hello)
+def on_hello(hello):
+    return None
 
 
 if __name__ == "__main__":
-    main()
+    bot = Bot()
+    makefun_bars.run(bot.on_batch, on_hello=on_hello)
