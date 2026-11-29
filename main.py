@@ -51,7 +51,7 @@ SYMBOL = "CBBTC"
 
 # --- momentum core ---
 MOM_L = 30
-MOM_T = 27            # bps over MOM_L bars (plateau 26-29; 30 is a cliff)
+MOM_T = 28            # bps over MOM_L bars (plateau 26-29, center; 30 is a cliff)
 MOM_TRANCHES = (300_000_000, 250_000_000, 200_000_000)  # micro-USDC
 MOM_TRAIL = 100       # bps below lot peak, +40 per tranche
 MOM_TRAIL_STEP = 40
